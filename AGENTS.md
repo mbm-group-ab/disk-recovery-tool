@@ -40,7 +40,7 @@ Every change to a tool needs a test in `tests/` (C++ unit tests or the `*_integr
   The test build fakes disk numbers with `IMAGER_TEST_SOURCE_DISK` / `IMAGER_TEST_DEST_DISK` and injects faults with
   `IMAGER_TEST_FAIL_WRITE_AFTER` / `IMAGER_TEST_CHECKPOINT_BYTES` (never compiled into the release imager). The map is
   saved right after the destination opens; keep it that way (a crash before the first checkpoint must stay resumable).
-  `tests/fuzz_tests.cpp` (fixed seed) covers map and `.rci` loading; extend it when a loader changes. GUI texts live in `gui_i18n.py` (EN/SV/FA, keys checked
+  `tests/fuzz_tests.cpp` (fixed seed) covers map and `.rci` loading; extend it when a loader changes. GUI texts live in `gui_i18n.py` (EN/SV/FA; HI/ZH/AR in `gui_i18n_ai.py` from `scripts/translate_texts.py` through mbm-ai, rerun after adding English text; keys checked
   by `tests/gui_contract_test.py`); command lines come only from the `build_*_args` functions.
 - `deploy-vps.yml`: copies the landing page to the VPS `static-sites` container
   (`disk-recovery-tool.mbm-group.se`). A push runs the checks; the deploy waits for the owner's 🚀 in MBM Control.

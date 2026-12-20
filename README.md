@@ -27,8 +27,8 @@ workstation does not need matching MinGW DLLs beside the executables.
 
 A GUI (Tkinter) that wraps the four executables above, one tab per stage,
 and always shows the exact command line it runs (same philosophy as
-`recover.ps1`, but graphical). English / Svenska / فارسی (Language menu,
-remembered), version in Help > About. One job at a time; **Stop** asks the
+`recover.ps1`, but graphical). English, فارسی, Svenska, हिन्दी, 中文, العربية (Language menu,
+applies at once, remembered), version in Help > About. One job at a time; **Stop** asks the
 imager to stop cleanly at its next checkpoint (it writes `<dest>.stop`), so
 the image can be continued with `--resume`. The Carve tab offers whole image
 or byte ranges, an output cap, a rescue map and `--include-partial`.

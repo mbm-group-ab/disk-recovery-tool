@@ -1,11 +1,14 @@
-"""User-facing texts of recovery_gui.py in English, Swedish and Farsi.
+"""User-facing texts of recovery_gui.py in the 6 app languages. English, Swedish and Farsi are here;
+Hindi, Chinese and Arabic are in gui_i18n_ai.py (scripts/translate_texts.py, through mbm-ai).
 
-Keys are shared by all three languages; tests/gui_contract_test.py fails when a
-key or a {placeholder} is missing in one of them. Farsi is shown right to left.
+Keys are shared by all languages; tests/gui_contract_test.py fails when a
+key or a {placeholder} is missing in one of them. Farsi and Arabic are shown right to left.
 """
 
-LANGUAGES = {"en": "English", "sv": "Svenska", "fa": "فارسی"}
-RTL = {"fa"}
+from gui_i18n_ai import AI_TEXTS
+
+LANGUAGES = {"en": "English", "fa": "فارسی", "sv": "Svenska", "hi": "हिन्दी", "zh": "中文", "ar": "العربية"}
+RTL = {"fa", "ar"}
 
 TEXTS = {
     "en": {
@@ -198,3 +201,5 @@ TEXTS = {
         "err_number": "{field} باید عدد صحیح باشد.",
     },
 }
+
+TEXTS.update(AI_TEXTS)
