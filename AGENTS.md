@@ -38,10 +38,14 @@ Every change to a tool needs a test in `tests/` (C++ unit tests or the `*_integr
   rescued-sample mismatch; `--allow-new-source-id` only skips the fingerprint), 8 refused destination on the source
   disk, 9 busy: another run holds `<dest>.lock`; carver/parser also return 9 on a held `<output>\.recovery.lock`).
   The test build fakes disk numbers with `IMAGER_TEST_SOURCE_DISK` / `IMAGER_TEST_DEST_DISK` and injects faults with
-  `IMAGER_TEST_FAIL_WRITE_AFTER` / `IMAGER_TEST_CHECKPOINT_BYTES` (never compiled into the release imager). The map is
+  `IMAGER_TEST_FAIL_WRITE_AFTER` / `IMAGER_TEST_CHECKPOINT_BYTES` (never compiled into the release imager); `IMAGER_TEST_STOP_IN_VERIFY=resume|finalize` asks for a stop while parts are
+  hashed. Opening an `.rci` and finalizing hash every part: keep the progress and the cancel, never skip the check. The map is
   saved right after the destination opens; keep it that way (a crash before the first checkpoint must stay resumable).
   `tests/fuzz_tests.cpp` (fixed seed) covers map and `.rci` loading; extend it when a loader changes. GUI texts live in `gui_i18n.py` (EN/SV/FA; HI/ZH/AR in `gui_i18n_ai.py` from `scripts/translate_texts.py` through mbm-ai, rerun after adding English text; keys checked
   by `tests/gui_contract_test.py`); command lines come only from the `build_*_args` functions.
+- The GUI never waits on the Tk thread and never kills a tool without asking (`tests/gui_job_test.py`); a packaged GUI
+  only starts an engine whose SHA-256 is in `manifest.json` (`check_engine`). In `release.yml` only the `publish` job
+  may write, and actions stay pinned to full commits.
 - `deploy-vps.yml`: copies the landing page to the VPS `static-sites` container
   (`disk-recovery-tool.mbm-group.se`). A push runs the checks; the deploy waits for the owner's 🚀 in MBM Control.
   Never start a deploy yourself.

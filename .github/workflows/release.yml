@@ -3,7 +3,9 @@ name: Build, test and release (Windows)
 # One chain: build the C++ engine, run every test, package engine + GUI, and
 # publish a release only when VERSION in recovery_gui.py has no tag yet.
 # The release is cut from the same commit and the same files that passed the
-# tests. Only Windows is packaged: the engine uses Win32 raw-disk I/O and is
+# tests. Building and testing run with read-only access; only the short publish
+# job, which runs no code from the repo, may write. Actions are pinned to full
+# commits: they run beside the files we publish. Only Windows is packaged: the engine uses Win32 raw-disk I/O and is
 # not supported on macOS/Linux.
 on:
   push:
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -20,12 +22,16 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
@@ -49,7 +55,7 @@ jobs:
           cmake --build build -j 4
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -j 4
 
       - name: Build GUI
         run: |
@@ -95,24 +101,47 @@ jobs:
             "$exe" >/dev/null 2>&1 && code=0 || code=$?
             [ "$code" -eq 1 ] || { echo "$exe exited $code on no arguments"; exit 1; }
           done
+          python - <<'EOF'
+          import glob, os, recovery_gui
+          base = os.path.abspath("DiskRecoveryTool-windows")
+          engines = glob.glob(os.path.join(base, "engine", "*.exe"))
+          assert sorted(map(os.path.basename, engines)) == sorted(recovery_gui.TOOL_NAMES.values())
+          for exe in engines:
+              assert recovery_gui.check_engine(exe, base) is None, exe
+          EOF
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: DiskRecoveryTool-windows
           path: |
             DiskRecoveryTool-windows.zip
             DiskRecoveryTool-windows.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: windows
+    if: needs.windows.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: DiskRecoveryTool-windows
+
+      - name: Check the package
+        run: test "$(cut -c1-64 DiskRecoveryTool-windows.zip.sha256)" = "$(sha256sum DiskRecoveryTool-windows.zip | cut -c1-64)"
 
       - name: Publish release
-        if: steps.version.outputs.release == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          tag_name: v${{ steps.version.outputs.version }}
+          tag_name: v${{ needs.windows.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Disk Recovery Tool ${{ steps.version.outputs.version }}
+          name: Disk Recovery Tool ${{ needs.windows.outputs.version }}
           body: |
             Windows package: GUI + recovery engine (imager, exfat_recovery, recovery_carver, rescue_map_tool), manifest.json and SHA256SUMS.txt.
             Unzip and run DiskRecoveryGUI.exe. macOS and Linux are not supported for recovery.
+          fail_on_unmatched_files: true
           files: |
             DiskRecoveryTool-windows.zip
             DiskRecoveryTool-windows.zip.sha256

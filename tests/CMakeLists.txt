@@ -68,6 +68,8 @@ if(Python3_FOUND)
     add_test(NAME gui_contract
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui_contract_test.py"
                 --carver "$<TARGET_FILE:carver>" --imager "$<TARGET_FILE:imager_file_test_runner>")
+    add_test(NAME gui_job
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gui_job_test.py")
 endif()
 if(MINGW)
     get_filename_component(MINGW_RUNTIME_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)

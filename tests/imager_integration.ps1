@@ -140,6 +140,31 @@ try {
     if ($LASTEXITCODE -ne 6) { throw 'chunked rerun without --resume was not refused' }
     if ([IO.File]::ReadAllText($chunkIndex) -ne $indexBefore) { throw 'chunked rerun changed the index' }
 
+    # A stop request is obeyed while the parts are being hashed, and --resume finishes the job.
+    foreach ($phase in 'resume', 'finalize') {
+        $env:IMAGER_TEST_STOP_IN_VERIFY = $phase
+        try {
+            $stopOutput = & $Imager $source $chunkIndex --resume --sector 512 --chunk-size 256K `
+                --chunk-dest $chunkA 512K --chunk-dest $chunkB 512K | Out-String
+        } finally {
+            Remove-Item Env:IMAGER_TEST_STOP_IN_VERIFY
+        }
+        if ($LASTEXITCODE -ne 5) { throw "stop during $phase verification exited $LASTEXITCODE" }
+        if ($stopOutput -notmatch 'stop requested' -or $stopOutput -notmatch '--resume') {
+            throw "stop during $phase verification was not explained: $stopOutput"
+        }
+        if (Test-Path -LiteralPath "$chunkIndex.stop") { throw "stop file left behind after $phase" }
+        & $Imager $source $chunkIndex --resume --sector 512 --chunk-size 256K `
+            --chunk-dest $chunkA 512K --chunk-dest $chunkB 512K | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "resume after a stop during $phase exited $LASTEXITCODE" }
+        if ((Get-Sha256 $source) -ne (Get-ChunkedSha256 $chunkIndex)) {
+            throw "image hash differs after a stop during $phase"
+        }
+        if ([regex]::Matches([IO.File]::ReadAllText($chunkIndex), ' sha256 [0-9a-f]{64}').Count -ne 4) {
+            throw "part checksums are missing after a stop during $phase"
+        }
+    }
+
     $tooSmallIndex = Join-Path $testRoot 'too-small.rci'
     $tooSmallRoot = Join-Path $testRoot 'too-small'
     & $Imager $source $tooSmallIndex --sector 512 --chunk-size 256K `

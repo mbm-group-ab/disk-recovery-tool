@@ -63,6 +63,73 @@ int main() {
     }
     reader.Close();
 
+    // Checking the parts reports progress up to the full size, and can be cancelled on both sides
+    // without touching the index.
+    {
+        const auto read_index = [&index] {
+            std::ifstream file(index, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        };
+        const std::string index_before = read_index();
+        uint64_t last_done = 0, seen_total = 0;
+        int calls = 0;
+        bool rising = true;
+        const auto watch = [&](uint64_t done, uint64_t total) {
+            rising = rising && done > last_done;
+            last_done = done;
+            seen_total = total;
+            ++calls;
+            return true;
+        };
+        reader.SetVerifyProgress(watch);
+        if (!reader.Open(index) || calls != 3 || !rising || last_done != seen_total ||
+            seen_total != expected.size()) {
+            std::cerr << "chunk reader reported wrong progress\n";
+            return 1;
+        }
+        reader.Close();
+        int cancel_calls = 0;
+        const auto cancel = [&cancel_calls](uint64_t, uint64_t) { return ++cancel_calls < 2; };
+        reader.SetVerifyProgress(cancel);
+        if (reader.Open(index) || reader.LastErrorCode() != ERROR_CANCELLED || reader.IsOpen() ||
+            cancel_calls != 2) {
+            std::cerr << "chunk reader ignored the cancel\n";
+            return 1;
+        }
+        recovery::ChunkedImageWriter writer;
+        cancel_calls = 0;
+        writer.SetVerifyProgress(cancel);
+        if (writer.OpenExisting(index, expected.size()) || writer.LastErrorCode() != ERROR_CANCELLED) {
+            std::cerr << "chunk writer ignored the cancel on resume\n";
+            return 1;
+        }
+        writer.SetVerifyProgress({});
+        cancel_calls = 0;
+        if (!writer.OpenExisting(index, expected.size())) {
+            std::cerr << "chunk writer cannot open after a cancel\n";
+            return 1;
+        }
+        writer.SetVerifyProgress(cancel);
+        if (writer.Finalize() || writer.LastErrorCode() != ERROR_CANCELLED || read_index() != index_before) {
+            std::cerr << "cancelled finalize changed the index\n";
+            return 1;
+        }
+        // A missing part is found before any hashing starts.
+        const auto part = root / "disk-a" / "rescue.part-000000.bin";
+        const auto away = root / "disk-a" / "away.bin";
+        std::filesystem::rename(part, away);
+        calls = 0;
+        last_done = 0;
+        reader.SetVerifyProgress(watch);
+        const bool opened = reader.Open(index);
+        const DWORD missing_error = reader.LastErrorCode();
+        std::filesystem::rename(away, part);
+        if (opened || missing_error != ERROR_FILE_NOT_FOUND || calls != 0) {
+            std::cerr << "a missing part was not reported at once\n";
+            return 1;
+        }
+    }
+
     // A finalized part changed outside the writer must be rejected on resume.
     {
         std::fstream corrupt(root / "disk-a" / "rescue.part-000000.bin",

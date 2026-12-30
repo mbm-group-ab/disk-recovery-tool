@@ -1,6 +1,7 @@
 #include "chunked_image_writer.h"
 
 #include "sha256.h"
+#include "verify_progress.h"
 #include "win32_paths.h"
 
 #include <winioctl.h>
@@ -443,11 +444,15 @@ bool ChunkedImageWriter::OpenExisting(const fs::path& index_path,
 
     // A finalized index is a durable integrity checkpoint. Never resume on top
     // of a part whose recorded content hash no longer matches.
+    uint64_t verify_bytes = 0;
+    for (const auto& part : parts_)
+        if (!part.sha256.empty()) verify_bytes += part.size;
+    HashJob job(verify_progress_, verify_bytes);
     for (const auto& part : parts_) {
         if (!part.sha256.empty()) {
-            const auto actual_hash = Sha256File(part.path);
+            const auto actual_hash = job.Hash(part.path);
             if (!actual_hash || *actual_hash != part.sha256) {
-                last_error_ = ERROR_CRC;
+                last_error_ = job.Cancelled() ? ERROR_CANCELLED : ERROR_CRC;
                 Close();
                 return false;
             }
@@ -584,10 +589,13 @@ bool ChunkedImageWriter::Finalize() {
             part.handle = INVALID_HANDLE_VALUE;
         }
     }
+    uint64_t hash_bytes = 0;
+    for (const auto& part : parts_) hash_bytes += part.size;
+    HashJob job(verify_progress_, hash_bytes);
     for (auto& part : parts_) {
-        const auto hash = Sha256File(part.path);
+        const auto hash = job.Hash(part.path);
         if (!hash) {
-            last_error_ = ERROR_CRC;
+            last_error_ = job.Cancelled() ? ERROR_CANCELLED : ERROR_CRC;
             return false;
         }
         part.sha256 = *hash;

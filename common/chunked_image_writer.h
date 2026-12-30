@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "sha256.h"
 
 namespace recovery {
 
@@ -32,6 +35,9 @@ public:
     ChunkedImageWriter(const ChunkedImageWriter&) = delete;
     ChunkedImageWriter& operator=(const ChunkedImageWriter&) = delete;
 
+    // Reports the hashing in OpenExisting and Finalize; returning false makes them fail with
+    // ERROR_CANCELLED. The index is not touched then, so the image can still be resumed.
+    void SetVerifyProgress(VerifyProgress progress) { verify_progress_ = std::move(progress); }
     bool Create(const std::filesystem::path& index_path, uint64_t total_size,
                 uint64_t chunk_size, const std::vector<ChunkDestinationSpec>& destinations,
                 const std::filesystem::path& protected_source = {}, bool lazy_parts = false);
@@ -69,6 +75,7 @@ private:
     std::vector<Part> parts_;  // sorted by offset; may have gaps in lazy mode
     std::vector<ChunkDestinationSpec> destinations_;
     std::vector<uint64_t> destination_used_;
+    VerifyProgress verify_progress_;
     DWORD last_error_ = ERROR_SUCCESS;
 };
 

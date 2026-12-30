@@ -5,7 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <utility>
 #include <vector>
+
+#include "sha256.h"
 
 namespace recovery {
 
@@ -16,6 +19,9 @@ public:
     RandomAccessReader(const RandomAccessReader&) = delete;
     RandomAccessReader& operator=(const RandomAccessReader&) = delete;
 
+    // Opening an .rci index hashes every part with a recorded checksum, which can take hours on a
+    // large image. The callback reports it; returning false makes Open fail with ERROR_CANCELLED.
+    void SetVerifyProgress(VerifyProgress progress) { verify_progress_ = std::move(progress); }
     bool Open(const std::filesystem::path& path, uint64_t device_size_override = 0);
     bool Close();
     bool IsOpen() const { return handle_ != INVALID_HANDLE_VALUE || chunked_; }
@@ -41,7 +47,10 @@ private:
     bool chunked_ = false;
     bool lazy_chunks_ = false;  // gaps between parts read as zeros
     uint32_t device_sector_size_ = 512;
+    // Part handles stay open on purpose, without FILE_SHARE_WRITE: nothing can change a part between
+    // its hash check and the reads. (Windows allows far more handles than an image has parts.)
     std::vector<Segment> segments_;
+    VerifyProgress verify_progress_;
 };
 
 }  // namespace recovery

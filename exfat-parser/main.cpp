@@ -33,6 +33,7 @@
 #include "operation_lock.h"
 #include "rescue_map.h"
 #include "random_access_reader.h"
+#include "verify_progress.h"
 #include "sha256.h"
 #include "win32_paths.h"
 
@@ -380,6 +381,7 @@ void PrintBootDiagnostics(recovery::RandomAccessReader& in, uint64_t volume_offs
 
 bool OpenVolume(const std::string& path, Volume& vol, std::optional<uint64_t> requested_offset,
                 uint64_t source_size_override) {
+    vol.img.SetVerifyProgress(recovery::PrintVerifyProgress("checking image parts"));
     if (!vol.img.Open(fs::path(path), source_size_override)) {
         fprintf(stderr, "cannot open source %s (Windows error %lu)\n",
                 path.c_str(), vol.img.LastErrorCode());

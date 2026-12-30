@@ -1,5 +1,6 @@
 #include "random_access_reader.h"
 #include "sha256.h"
+#include "verify_progress.h"
 #include "win32_paths.h"
 
 #include <winioctl.h>
@@ -263,6 +264,12 @@ bool RandomAccessReader::OpenChunkIndex(const std::filesystem::path& path) {
         last_error_ = ERROR_BAD_FORMAT;
         return false;
     }
+    struct PartToVerify {
+        fs::path path;
+        std::string sha256;
+    };
+    std::vector<PartToVerify> to_verify;
+    uint64_t verify_bytes = 0;
     uint64_t previous_end = 0;
     bool lazy_parts = false;
     while (index >> tag) {
@@ -349,13 +356,8 @@ bool RandomAccessReader::OpenChunkIndex(const std::filesystem::path& path) {
             return false;
         }
         if (!expected_hash.empty()) {
-            const auto actual_hash = Sha256File(part_path);
-            if (!actual_hash || *actual_hash != expected_hash) {
-                last_error_ = ERROR_CRC;
-                CloseHandle(part);
-                Close();
-                return false;
-            }
+            to_verify.push_back({part_path, expected_hash});
+            verify_bytes += static_cast<uint64_t>(actual.QuadPart);
         }
         segments_.push_back({offset, size, part});
         previous_end = offset + size;
@@ -364,6 +366,19 @@ bool RandomAccessReader::OpenChunkIndex(const std::filesystem::path& path) {
         last_error_ = ERROR_BAD_FORMAT;
         Close();
         return false;
+    }
+    // Only now, with the whole index read and every part open: a missing part or a malformed line
+    // is reported at once instead of after hours of hashing.
+    HashJob job(verify_progress_, verify_bytes);
+    for (const auto& part : to_verify) {
+        const auto actual_hash = job.Hash(part.path);
+        if (!actual_hash || *actual_hash != part.sha256) {
+            last_error_ = job.Cancelled() ? ERROR_CANCELLED : ERROR_CRC;
+            const DWORD error = last_error_;
+            Close();
+            last_error_ = error;
+            return false;
+        }
     }
     lazy_chunks_ = lazy_parts;
     chunked_ = true;

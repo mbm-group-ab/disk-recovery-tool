@@ -28,6 +28,7 @@
 #include "operation_lock.h"
 #include "rescue_map.h"
 #include "random_access_reader.h"
+#include "verify_progress.h"
 #include "sha256.h"
 #include "win32_paths.h"
 
@@ -299,6 +300,7 @@ int main(int argc, char** argv) {
     }
 
     recovery::RandomAccessReader img;
+    img.SetVerifyProgress(recovery::PrintVerifyProgress("checking image parts"));
     if (!img.Open(image_path)) {
         fprintf(stderr, "cannot open %s\n", image_path.c_str());
         return 1;

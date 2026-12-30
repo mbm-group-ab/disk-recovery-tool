@@ -30,14 +30,22 @@ and always shows the exact command line it runs (same philosophy as
 `recover.ps1`, but graphical). English, فارسی, Svenska, हिन्दी, 中文, العربية (Language menu,
 applies at once, remembered), version in Help > About. One job at a time; **Stop** asks the
 imager to stop cleanly at its next checkpoint (it writes `<dest>.stop`), so
-the image can be continued with `--resume`. The Carve tab offers whole image
+the image can be continued with `--resume`. While a tool is stopping the button
+becomes **Force stop**, which ends it at once after a question. Closing the
+window during a job asks for the same clean stop, keeps the window usable and
+closes it when the tool has ended; nothing is killed without asking, and a job
+that ended with a problem keeps the window open. The Carve tab offers whole image
 or byte ranges, an output cap, a rescue map and `--include-partial`.
 
 **Download a build:** `DiskRecoveryTool-windows.zip` from the
 [latest release](../../releases/latest): GUI + engine (`engine\`),
 `manifest.json` (version, commit, file hashes) and `SHA256SUMS.txt`. No Python
 or MinGW needed. Windows only: the engine uses Win32 raw-disk I/O, so macOS
-and Linux are not supported for recovery. A release is cut by `release.yml`
+and Linux are not supported for recovery. Before a packaged GUI starts an
+engine file it compares it with the SHA-256 in `manifest.json` and refuses a
+damaged, replaced or mixed-version one. This finds mistakes, not an attacker
+who can also change the manifest. Changes after the newest release (0.1.0) are
+in the source only until the next one. A release is cut by `release.yml`
 when `VERSION` in `recovery_gui.py` has no tag yet, after the full test run.
 
 **Imager exit codes:** 0 done, 3 destination low on space, 4 drive stopped
@@ -162,7 +170,14 @@ new list on resume replaces it (for example to add a disk once the others are
 full). Readers (`exfat_recovery`, `recovery_carver`) open lazy `.rci` files
 directly. On successful completion, each
 part receives a SHA-256 value in `disk.rci`. Resume validates finalized hashes
-before trusting existing chunks. The exFAT parser can open the `.rci` directly.
+before trusting existing chunks, and the readers check every finalized part when
+they open the index. On a large image that takes hours, so it prints its
+progress every 10 seconds, and a missing part or a malformed index is reported
+before the hashing starts. The imager obeys a stop request (`<dest>.stop`, exit
+5) there too: during a resume nothing has been written yet; while the final
+checksums are being made, the image and the map are complete and `--resume`
+writes the checksums. The checks themselves are never skipped, and the readers
+keep the parts open so that nothing can change them afterwards. The exFAT parser can open the `.rci` directly.
 
 - If interrupted or the system crashes, `--resume` picks up right where it left off (the `.map` file next to it tracks progress)
 - `--reverse` performs the initial pending-range pass from the end of the disk

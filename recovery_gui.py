@@ -10,6 +10,7 @@ Command lines are built by the build_*_args functions below; the shown command
 and the executed command are the same list, and tests/gui_contract_test.py runs
 those lists against the real binaries. Only one job runs at a time.
 """
+import hashlib
 import json
 import os
 import platform
@@ -66,6 +67,51 @@ def find_tool(key):
         if os.path.isfile(p):
             return p
     return None
+
+
+def load_manifest(base):
+    """manifest.json of the packaged build in `base`: the dict, None when there is no file, or {}
+    when it cannot be read."""
+    path = os.path.join(base, "manifest.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def check_engine(exe, base):
+    """Is `exe` the engine this package was built with? None = yes, "no_manifest" = cannot tell,
+    "engine_changed" = no: damaged, replaced, or from another version."""
+    manifest = load_manifest(base)
+    if manifest is None:
+        return "no_manifest"
+    rel = os.path.relpath(exe, base).replace(os.sep, "/")
+    files = manifest.get("files")
+    for entry in files if isinstance(files, list) else []:
+        if isinstance(entry, dict) and entry.get("path") == rel:
+            digest = hashlib.sha256()
+            try:
+                with open(exe, "rb") as f:
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        digest.update(block)
+            except OSError:
+                return "engine_changed"
+            return None if digest.hexdigest() == entry.get("sha256") else "engine_changed"
+    return "engine_changed"
+
+
+def version_text():
+    """The version, with the commit a packaged build was made from."""
+    if FROZEN:
+        manifest = load_manifest(os.path.dirname(os.path.abspath(sys.executable))) or {}
+        commit = manifest.get("commit")
+        if isinstance(commit, str) and commit:
+            return "%s (%s)" % (VERSION, commit[:7])
+    return VERSION
 
 
 # ------------------------------------------------------------ command builders
@@ -200,7 +246,8 @@ def save_settings(data):
 
 # ------------------------------------------------------------ GUI
 
-def main():
+def app_class():
+    """The window class. Tk is imported here so the command builders work without it."""
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -213,13 +260,19 @@ def main():
             if self.lang not in TEXTS:
                 self.lang = "en"
             self.tools = {k: find_tool(k) for k in TOOL_NAMES}
-            self.job = None  # {"proc", "tool", "stop_file"} while a tool runs
+            # While a tool runs: {"proc", "tool", "stop_file", "stopping", "forced"}
+            self.job = None
+            self.closing = False  # the window closes itself when the job has ended
             self.lines = queue.Queue()
             self.vars = {}
             self.action_buttons = []
             self.protocol("WM_DELETE_WINDOW", self._on_close)
             self._build()
-            self.after(100, self._drain)
+            self.tick = self.after(100, self._drain)
+
+        def destroy(self):
+            self.after_cancel(self.tick)
+            super().destroy()
 
         # -------------------------------------------------- text helpers
         def t(self, key, **params):
@@ -387,7 +440,9 @@ def main():
         def _set_busy(self, busy):
             for b in self.action_buttons:
                 b.configure(state="disabled" if busy else "normal")
-            self.stop_button.configure(state="normal" if busy else "disabled")
+            self.stop_button.configure(state="normal" if busy else "disabled",
+                                       text=self.t("force_stop" if busy and self.job["stopping"]
+                                                   else "stop"))
 
         def _start(self, tool, build, stop_file=None):
             if self.job is not None:
@@ -405,6 +460,14 @@ def main():
                 messagebox.showerror(self.t("invalid_title"), self.t(e.key, **params))
                 return
             cmd = [exe] + args
+            if FROZEN:
+                problem = check_engine(exe, os.path.dirname(os.path.abspath(sys.executable)))
+                if problem == "engine_changed":
+                    messagebox.showerror(self.t("missing_tool_title"),
+                                         self.t(problem, name=TOOL_NAMES[tool]))
+                    return
+                if problem:
+                    self._append(self.t(problem))
             self._append("\n$ " + display_command(cmd))
             if stop_file and os.path.exists(stop_file):
                 try:
@@ -419,12 +482,14 @@ def main():
             except OSError as e:
                 self._append(self.t("launch_failed", error=e))
                 return
-            self.job = {"proc": proc, "tool": tool, "stop_file": stop_file}
+            self.job = {"proc": proc, "tool": tool, "stop_file": stop_file,
+                        "stopping": False, "forced": False}
             self._set_busy(True)
 
             def reader():
-                for line in proc.stdout:
-                    self.lines.put(("line", line.rstrip("\n")))
+                with proc.stdout:
+                    for line in proc.stdout:
+                        self.lines.put(("line", line.rstrip("\n")))
                 self.lines.put(("exit", proc.wait()))
 
             threading.Thread(target=reader, daemon=True).start()
@@ -437,48 +502,94 @@ def main():
                     if kind == "line":
                         self._append(value)
                     else:
-                        tool = self.job["tool"] if self.job else ""
+                        job, tool = self.job, self.job["tool"]
                         key = (IMAGER_EXIT_MEANING.get(value) if tool == "imager"
                                else "exit_9" if value == 9 else None)
                         self._append(self.t("exit_code", code=value,
                                             meaning=self.t(key) if key else ""))
                         self.job = None
                         self._set_busy(False)
+                        if job["forced"] and job["stop_file"]:
+                            self._remove_stop_file(job)
+                        if self.closing:
+                            # A clean end or a stop the user asked for closes the window. Anything
+                            # else (a full or stalled disk) stays on screen to be read.
+                            if tool != "imager" or job["forced"] or value in (0, 5):
+                                self.destroy()
+                                return
+                            self.closing = False
+                            self._append(self.t("close_kept"))
             except queue.Empty:
                 pass
-            self.after(100, self._drain)
+            self.tick = self.after(100, self._drain)
 
-        def _stop(self, ask=True):
-            job = self.job
-            if job is None:
-                return
-            if job["tool"] == "imager" and job["stop_file"]:
-                try:
-                    with open(job["stop_file"], "w", encoding="utf-8"):
-                        pass
-                    self._append(self.t("stop_imager"))
-                    return
-                except OSError:
-                    pass
-            if ask and not messagebox.askyesno(self.t("stop"), self.t("stop_confirm")):
-                return
+        @staticmethod
+        def _remove_stop_file(job):
             try:
-                job["proc"].terminate()
+                os.remove(job["stop_file"])
             except OSError:
                 pass
 
+        def _stop(self):
+            job = self.job
+            if job is None:
+                return
+            if job["stopping"]:
+                self._force_stop(job)
+            elif not self._request_stop(job):
+                if messagebox.askyesno(self.t("stop"), self.t("stop_confirm")):
+                    self._terminate(job)
+
+        def _request_stop(self, job):
+            """Ask the imager to stop at its next checkpoint. False when that is not possible."""
+            if job["tool"] != "imager" or not job["stop_file"]:
+                return False
+            try:
+                with open(job["stop_file"], "w", encoding="utf-8"):
+                    pass
+            except OSError:
+                return False
+            job["stopping"] = True
+            self._append(self.t("stop_imager"))
+            self._set_busy(True)
+            return True
+
+        def _force_stop(self, job):
+            if messagebox.askyesno(self.t("force_stop"), self.t("force_confirm")):
+                self._terminate(job)
+
+        def _terminate(self, job):
+            if self.job is not job:
+                return  # it ended while the question was on screen
+            job["stopping"] = job["forced"] = True
+            self._set_busy(True)
+            try:
+                job["proc"].terminate()
+            except OSError as e:
+                self._append(str(e))
+
         def _on_close(self):
-            if self.job is not None:
-                if not messagebox.askyesno(self.t("title"), self.t("close_confirm")):
-                    return
-                job = self.job
-                self._stop(ask=False)
-                try:
-                    # Give the imager time to reach its checkpoint, then end it.
-                    job["proc"].wait(timeout=45 if job["tool"] == "imager" else 5)
-                except subprocess.TimeoutExpired:
-                    job["proc"].terminate()
-            self.destroy()
+            # Never waits here: that would freeze the window for as long as the tool needs to stop.
+            # _drain closes the window when the job has ended, and no job is killed without asking.
+            job = self.job
+            if job is None or job["forced"]:
+                self.destroy()  # nothing left to wait for; Windows ends a killed tool by itself
+                return
+            if job["stopping"]:
+                self.closing = True
+                self._append(self.t("closing"))
+                self._force_stop(job)
+                return
+            if not messagebox.askyesno(self.t("title"), self.t("close_confirm")):
+                return
+            if self.job is not job:
+                self.destroy()
+                return
+            self.closing = True
+            if self._request_stop(job):
+                self._append(self.t("closing"))
+            else:
+                self._terminate(job)
 
         # -------------------------------------------------- misc
         def _append(self, text):
@@ -501,9 +612,13 @@ def main():
             self.log.configure(state="disabled")
 
         def _about(self):
-            messagebox.showinfo(self.t("about"), self.t("about_text", version=VERSION))
+            messagebox.showinfo(self.t("about"), self.t("about_text", version=version_text()))
 
-    RecoveryGUI().mainloop()
+    return RecoveryGUI
+
+
+def main():
+    app_class()().mainloop()
 
 
 if __name__ == "__main__":

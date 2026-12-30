@@ -9,7 +9,8 @@
 
 namespace recovery {
 
-std::optional<std::string> Sha256File(const std::filesystem::path& path) {
+std::optional<std::string> Sha256File(const std::filesystem::path& path,
+                                      const std::function<bool(uint64_t)>& on_block) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -39,6 +40,7 @@ std::optional<std::string> Sha256File(const std::filesystem::path& path) {
         }
         if (read == 0) break;
         ok = BCryptHashData(hash, buffer.data(), read, 0) >= 0;
+        if (ok && on_block && !on_block(read)) ok = false;
     }
     if (ok) ok = BCryptFinishHash(hash, digest.data(), digest.size(), 0) >= 0;
 

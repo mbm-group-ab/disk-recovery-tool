@@ -35,6 +35,7 @@
 #include "chunked_image_writer.h"
 #include "operation_lock.h"
 #include "random_access_reader.h"
+#include "verify_progress.h"
 #include "rescue_map.h"
 #include "win32_paths.h"
 
@@ -321,6 +322,11 @@ struct AlignedBuffer {
 
 class DestinationWriter {
 public:
+    void SetVerifyProgress(recovery::VerifyProgress progress) {
+        verify_progress_ = std::move(progress);
+        if (chunked_) chunked_->SetVerifyProgress(verify_progress_);
+    }
+
     ~DestinationWriter() {
         if (flat_ != INVALID_HANDLE_VALUE) CloseHandle(flat_);
     }
@@ -331,6 +337,7 @@ public:
               const std::filesystem::path& source_path, bool lazy_parts) {
         if (!destinations.empty() || (resume && path.extension() == L".rci")) {
             chunked_ = std::make_unique<recovery::ChunkedImageWriter>();
+            chunked_->SetVerifyProgress(verify_progress_);
             const bool ok = resume
                 ? chunked_->OpenExisting(path, total_size, destinations)
                 : chunked_->Create(path, total_size, chunk_size, destinations, source_path,
@@ -387,6 +394,7 @@ public:
 private:
     HANDLE flat_ = INVALID_HANDLE_VALUE;
     std::unique_ptr<recovery::ChunkedImageWriter> chunked_;
+    recovery::VerifyProgress verify_progress_;
     DWORD last_error_ = ERROR_SUCCESS;
 #ifdef RECOVERY_REGULAR_FILES_ONLY
     uint64_t fail_after_ = UINT64_MAX;
@@ -778,6 +786,28 @@ int wmain(int argc, wchar_t** argv) {
         return kExitStopRequested;
     }
 
+    // Hashing the parts of a chunked image can take hours, so it listens to the stop request too.
+    const auto stop_in_verify = [&stop_path](const char* phase) {
+#ifdef RECOVERY_REGULAR_FILES_ONLY
+        // Test build only: a stop request that arrives while this phase is hashing.
+        if (const char* value = getenv("IMAGER_TEST_STOP_IN_VERIFY"); value && !strcmp(value, phase)) {
+            const HANDLE stop = CreateFileW(stop_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (stop != INVALID_HANDLE_VALUE) CloseHandle(stop);
+        }
+#else
+        (void)phase;
+#endif
+        return GetFileAttributesW(stop_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+    const auto verify_existing = recovery::PrintVerifyProgress(
+        "checking the existing image parts", [&] { return stop_in_verify("resume"); });
+    const auto stopped_in_verify = [&stop_path](const char* message) {
+        DeleteFileW(stop_path.c_str());
+        printf("stop requested; %s\n", message);
+        return kExitStopRequested;
+    };
+
     HANDLE src = OpenSourceForRawRead(source_path);
     if (!sector_size_overridden) sector_size = GetLogicalSectorSize(src);
     if (sector_size < 512 || sector_size > 65536 || (sector_size & (sector_size - 1)) != 0) {
@@ -903,7 +933,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (resumed_bytes > 0) {
             recovery::RandomAccessReader existing;
+            existing.SetVerifyProgress(verify_existing);
             if (!existing.Open(dest_path)) {
+                if (existing.LastErrorCode() == ERROR_CANCELLED) {
+                    CloseHandle(src);
+                    return stopped_in_verify("nothing was written. Continue later with --resume.");
+                }
                 fprintf(stderr, "could not open the existing image to check it, error %lu\n",
                         existing.LastErrorCode());
                 CloseHandle(src);
@@ -940,8 +975,13 @@ int wmain(int argc, wchar_t** argv) {
         printf("lazy parts: part files are created only where non-zero data is read; "
                "all-zero regions cost no destination space\n");
     }
+    destination.SetVerifyProgress(verify_existing);
     if (!destination.Open(dest_path, total_size, resume, chunk_size, chunk_destinations,
                           source_path, lazy_parts)) {
+        if (destination.LastErrorCode() == ERROR_CANCELLED) {
+            CloseHandle(src);
+            return stopped_in_verify("nothing was written. Continue later with --resume.");
+        }
         fprintf(stderr, "could not open destination, error %lu\n", destination.LastErrorCode());
         CloseHandle(src);
         return 1;
@@ -1235,7 +1275,14 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(src);
         return 1;
     }
+    destination.SetVerifyProgress(recovery::PrintVerifyProgress(
+        "writing checksums of the image parts", [&] { return stop_in_verify("finalize"); }));
     if (!destination.Finalize()) {
+        if (destination.LastErrorCode() == ERROR_CANCELLED) {
+            CloseHandle(src);
+            return stopped_in_verify("everything readable is in the image and the map is saved, but the "
+                                     "part checksums are not written yet. Run --resume to write them.");
+        }
         fprintf(stderr, "destination finalization failed, error %lu\n",
                 destination.LastErrorCode());
         CloseHandle(src);
